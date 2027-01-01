@@ -7,7 +7,7 @@ import sys
 from time import monotonic
 
 from PIL.ImageQt import ImageQt
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, QSettings, Qt, QTimer
 from PySide6.QtGui import QCursor, QGuiApplication, QPainter, QPixmap
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox, QWidget
 
@@ -25,6 +25,8 @@ class Pet(QWidget):
             | Qt.WindowType.WindowStaysOnTopHint
             | Qt.WindowType.Tool,
         )
+        self.settings = QSettings("MansuiPet", "Companion")
+        self.dock = None
         self.setWindowTitle("Mansui Pet")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setToolTip("单击挥手 · 双击跳跃 · 拖动移动 · 滚轮缩放 · 右键菜单")
@@ -138,6 +140,7 @@ class Pet(QWidget):
             self.keep_visible()
             self.play("idle" if self.dragging else "wave")
             self.dragging = False
+            self.position_dock()
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
@@ -145,8 +148,49 @@ class Pet(QWidget):
             self.dragging = False
             self.play("jump")
 
+    def start_dock(self):
+        if not self.settings.contains("showDock"):
+            from codex_client import CodexError, executable
+
+            try:
+                executable()
+            except CodexError:
+                return
+        if self.settings.value("showDock", True, type=bool):
+            if self.dock is None:
+                from codex_dock import TaskDock
+
+                self.dock = TaskDock(
+                    self, self.settings.value("folded", False, type=bool)
+                )
+            self.dock.present()
+        elif self.dock:
+            self.dock.hide()
+
+    def position_dock(self):
+        if self.dock and self.dock.isVisible():
+            self.dock.layout_dock()
+
+    def moveEvent(self, event):
+        self.position_dock()
+
+    def resizeEvent(self, event):
+        self.position_dock()
+
+    def show_tasks(self):
+        if not hasattr(self, "tasks"):
+            from codex_panel import TaskPanel
+
+            self.tasks = TaskPanel(self)
+        self.tasks.present()
+
     def contextMenuEvent(self, event):
         menu = QMenu(self)
+        dock_toggle = menu.addAction("悬浮工具条与任务气泡")
+        dock_toggle.setCheckable(True)
+        dock_toggle.setChecked(bool(self.dock and self.dock.isVisible()))
+        tasks = menu.addAction("Codex 任务与会话…")
+        menu.addSeparator()
         actions = menu.addMenu("动作")
         for state, label in zip(STATES, LABELS):
             actions.addAction(label).triggered.connect(
@@ -164,7 +208,12 @@ class Pet(QWidget):
         menu.addSeparator()
         close = menu.addAction("退出")
         selected = menu.exec(event.globalPos())
-        if selected == gaze:
+        if selected == dock_toggle:
+            self.settings.setValue("showDock", dock_toggle.isChecked())
+            self.start_dock()
+        elif selected == tasks:
+            self.show_tasks()
+        elif selected == gaze:
             self.follow = gaze.isChecked()
         elif selected == choose:
             path, _ = QFileDialog.getOpenFileName(
@@ -203,6 +252,7 @@ def main():
     app = QApplication([])
     pet = Pet(sheet, args.scale)
     pet.show()
+    pet.start_dock()
     return app.exec()
 
 
