@@ -4,12 +4,15 @@ from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
 
+from pathlib import Path
+
+from PIL import ImageChops
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
+
 from atlas import STATES, TIMINGS, load
-from demo import make_demo
-from pet import Pet
+from pet import Pet, load_companion
 
 
 class PetTest(unittest.TestCase):
@@ -17,7 +20,12 @@ class PetTest(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
         path = os.environ.get("MANSUI_TEST_SHEET")
-        cls.sheet = load(path) if path else make_demo()
+        cls.sheet = load_companion(path)
+
+    def test_bundled_sheet(self):
+        bundled = Path(__file__).resolve().parents[1] / "mansui" / "spritesheet.png"
+        diff = ImageChops.difference(load_companion(), load(bundled))
+        self.assertIsNone(diff.getbbox(alpha_only=False))
 
     def setUp(self):
         self.pet = Pet(self.sheet, 1)

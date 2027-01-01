@@ -182,6 +182,13 @@ class Pet(QWidget):
         menu.deleteLater()
 
 
+def load_companion(path=None):
+    if path is not None:
+        return load(path)
+    bundled = Path(__file__).resolve().parent / "mansui" / "spritesheet.png"
+    return load(bundled) if bundled.is_file() else make_demo()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("sheet", nargs="?", type=Path)
@@ -190,7 +197,7 @@ def main():
     if not 0.5 <= args.scale <= 3:
         parser.error("--scale must be between 0.5 and 3")
     try:
-        sheet = load(args.sheet) if args.sheet else make_demo()
+        sheet = load_companion(args.sheet)
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
     app = QApplication([])

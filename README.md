@@ -1,14 +1,21 @@
 # Mansui Pet · 满穗桌宠
 
-用一张透明精灵图，在桌面上养一只会眨眼、跟着鼠标转头、还能捧书读的小伙伴。支持 **9 种动作、16 个注视方向、50%–300% 缩放**。加载图片和播放动画都在本地完成，无需登录。
+启动后，满穗会在桌面上眨眼，跟着鼠标转头。单击让她挥手，双击让她轻轻跳一下。播放器支持 **9 种动作、16 个注视方向和 50%–300% 缩放**，可离线运行。
 
 <p align="center">
-  <img src="docs/demo.gif" width="192" height="208" alt="原创小兔示例，展示眨眼、跑动、挥手、跳跃和转头等动作">
-  <br>
-  <sub>仓库自带的原创小兔，由 demo.py 绘制</sub>
+  <img src="mansui/portrait.png" width="285" alt="满穗同人立绘，黑发白花，雾蓝襦裙">
 </p>
 
-本项目源自《饿殍：明末千里行》满穗同人桌宠的制作过程。公开版提供独立播放器和图集工具，**不含满穗角色图包、参考图或原游戏资源**。有相应授权的图集可从右键菜单载入。
+<p align="center">
+  <img src="mansui/actions.gif" width="192" height="208" alt="满穗挥手、小跑、跳跃、读书等九种动作">
+  <img src="mansui/gaze.gif" width="192" height="208" alt="满穗顺时针转头的十六方向预览">
+</p>
+
+<p align="center">
+  <a href="mansui/portrait.png">高清立绘</a> · <a href="mansui/spritesheet.png">透明图集</a> · <a href="mansui/README.md">美术素材说明</a>
+</p>
+
+这是《饿殍：明末千里行》的非官方同人项目。运行时默认加载仓库内的加大版满穗图集，无需另行下载素材或登录。也可以从右键菜单载入自己的图集。
 
 ## 快速运行
 
@@ -43,7 +50,7 @@ py -3.12 -m venv .venv
 | 滚轮 | 调整大小，脚底位置尽量保持不动 |
 | 右键 | 选动作、切换视线跟随、调整大小、载入本地图集、退出 |
 
-直接指定图集和初始大小也可以。下面的路径需要换成自己的文件。
+只想调大满穗时，运行 `python pet.py --scale 1.5`。也可以同时指定自己的图集和初始大小。
 
 ```bash
 python pet.py "assets/my-pet.png" --scale 1.5
@@ -51,7 +58,7 @@ python pet.py "assets/my-pet.png" --scale 1.5
 
 ## 制作与检查图集
 
-工具可以单独使用，只需要安装 Pillow。以下命令从零生成示例图集、检查布局并导出 GIF。输出路径必须是新文件。
+工具可以单独使用，只需要安装 Pillow。以下命令从零生成[原创小兔示例](docs/demo.gif)、检查布局并导出 GIF。输出路径必须是新文件。
 
 ```bash
 python atlas.py demo assets/bunny.png
@@ -86,4 +93,4 @@ python -m unittest discover -s tests -v
 
 ## 授权
 
-本仓库的原创程序和小兔示例采用 [MIT 许可证](LICENSE)。PySide6 和 Pillow 适用各自的许可。本项目为非官方同人工具，与游戏开发方和 OpenAI 无隶属关系。游戏角色和第三方美术的权利归相应权利人所有，仓库许可不授予这些内容的使用权。
+本仓库的原创程序和小兔示例采用 [MIT 许可证](LICENSE)。**满穗同人美术及其预览不适用 MIT 许可证**，详见[美术素材说明](mansui/README.md)。PySide6 和 Pillow 适用各自的许可。本项目为非官方同人工具，与游戏开发方和 OpenAI 无隶属关系。游戏角色和第三方美术的权利归相应权利人所有，仓库许可不授予这些内容的使用权。

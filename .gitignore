@@ -15,3 +15,7 @@ dist/
 build/
 *.egg-info/
 .ruff_cache/
+!mansui/portrait.png
+!mansui/spritesheet.png
+!mansui/actions.gif
+!mansui/gaze.gif
