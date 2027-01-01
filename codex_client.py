@@ -1,12 +1,15 @@
 """Small, on-demand client for the local Codex app-server stdio protocol."""
 
-from contextlib import contextmanager
+from collections import OrderedDict
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 import json
+import os
+import sqlite3
 from pathlib import Path
 import shutil
 import subprocess
-from threading import Timer
+from threading import Lock, Timer
 from uuid import UUID, uuid4
 
 
@@ -113,7 +116,7 @@ def sessions(call, **filters):
         archived=False,
         useStateDbOnly=True,
         modelProviders=[],
-        sortKey="updated_at",
+        sortKey="recency_at",
         limit=16,
         **filters,
     )
@@ -136,13 +139,106 @@ def latest(call, tid, view):
     return next(iter(result["data"]), {})
 
 
+def desktop_value(database, sql, args):
+    """Read only scoped desktop hints. Older installations may lack any of them."""
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+    try:
+        uri = (home / database).resolve().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=0.08)) as db:
+            result = db.execute(sql, args).fetchone()
+            return result[0] if result else None
+    except (sqlite3.Error, OSError, ValueError):
+        return None
+
+
+def published_at(tid):
+    value = desktop_value(
+        "state_5.sqlite",
+        "SELECT last_published_turn FROM thread_read_receipts WHERE thread_id=?",
+        (tid,),
+    )
+    try:
+        turn_id = UUID(str(value))
+    except ValueError:
+        return None
+    # Codex turn IDs are UUIDv7. Compare their start times, not file modification dates.
+    if turn_id.version == 7:
+        return (turn_id.int >> 80) // 1000
+    return None
+
+
+def last_prompt(tid):
+    path = f'$."{UUID(tid)}"[#-1].markdown'
+    text = desktop_value(
+        ".codex-global-state.sqlite",
+        "SELECT substr(json_extract(value, ?),1,1400) FROM settings "
+        "WHERE key='prompt-history' AND json_valid(value) AND json_extract(value, ?) IS NOT NULL LIMIT 1",
+        (path, path),
+    )
+    return text.strip() if isinstance(text, str) else ""
+
+
+# A follow-up can advance recencyAt without starting a new turn. Observe the
+# publication transition for that same activity, retaining no conversation text.
+_active_publications = OrderedDict()
+_activity_lock = Lock()
+
+
+def desktop_status(tid, recent, end):
+    active = desktop_value(
+        "sqlite/codex.db",
+        "SELECT max(observed_at_ms) FROM active_chat_turns WHERE thread_id=?",
+        (tid,),
+    )
+    published = published_at(tid)
+    key = (tid, recent)
+    with _activity_lock:
+        if active:
+            _active_publications.setdefault(key, published)
+            if len(_active_publications) > 64:
+                _active_publications.popitem(last=False)
+            return "进行中"
+        baseline = _active_publications.get(key)
+    if published and (
+        published >= max(recent, end) - 1
+        or (baseline and published > baseline and published > end)
+    ):
+        return "已回复"
+    return "未同步"
+
+
+def current_turn(call, row, view):
+    """Reconcile CLI history with the desktop for a thread from the current account."""
+    tid = row["id"]
+    try:
+        turn = latest(call, tid, view)
+    except CodexError:
+        turn = {}
+    status = status_of(row, turn)
+    recent = row.get("recencyAt") or 0
+    end = turn.get("completedAt") or turn.get("startedAt") or 0
+    stale = recent > end + 1
+    unresolved = not turn or status == "待确认"
+    if not stale and not unresolved:
+        return status, turn
+
+    # A separate stdio server does not own the desktop's live turns. Even its
+    # newest summary can describe a much older turn after a rollout replacement.
+    if row["status"]["type"] not in ("active", "systemError"):
+        status = desktop_status(tid, recent, end)
+    if stale or not turn:
+        # Never attribute a prior answer to the new request.
+        turn = {"localPrompt": last_prompt(tid) if view == "summary" else ""}
+    return status, turn
+
+
 def session(row, status):
     title = row.get("name") or row.get("preview") or "未命名会话"
     return Session(
         str(UUID(row["id"])),
         " ".join(title.split())[:120],
         Path(row["cwd"]).name,
-        row["updatedAt"],
+        row.get("recencyAt") or row["updatedAt"],
         status,
     )
 
@@ -153,16 +249,15 @@ def recent_activity():
         rows, _ = sessions(call)
         tasks, snippets = [], {}
         for row in rows:
-            status = "待确认"
+            status = "未查询"
             if len(tasks) < 2:
-                try:
-                    turn = latest(call, row["id"], "summary")
-                    status = status_of(row, turn)
-                    question, answer = messages(turn)
-                    text = answer or question or status
-                    snippets[row["id"]] = " ".join(text[:500].split())
-                except CodexError:
-                    snippets[row["id"]] = "暂时无法读取进度"
+                status, turn = current_turn(call, row, "summary")
+                question, answer = messages(turn)
+                prompt = turn.get("localPrompt") or question
+                text = answer or (f"你问 · {prompt}" if prompt else "")
+                if status != "已完成":
+                    text = f"{status} · {text}" if text else status
+                snippets[row["id"]] = " ".join((text or status)[:500].split())
             tasks.append(session(row, status))
         return tasks, snippets
 
@@ -172,10 +267,7 @@ def list_tasks(term="", cursor=None):
         rows, more = sessions(call, searchTerm=term or None, cursor=cursor)
         tasks = []
         for row in rows:
-            try:
-                status = status_of(row, latest(call, row["id"], "notLoaded"))
-            except CodexError:
-                status = "待确认"
+            status, _ = current_turn(call, row, "notLoaded")
             tasks.append(session(row, status))
         return tasks, more
 
@@ -200,6 +292,11 @@ def messages(turn):
 
 
 def preview(turn):
+    if "localPrompt" in turn:
+        prompt = turn["localPrompt"]
+        return (
+            f"最近提问　{prompt}\n\n" if prompt else ""
+        ) + "本地记录尚未同步，请打开原会话查看最新内容。"
     question, answer = messages(turn)
     return (
         "\n\n".join(
@@ -214,10 +311,10 @@ def preview(turn):
 def task_details(tid):
     with server() as call:
         row = check_target(call, tid)
-        turn = latest(call, tid, "summary")
+        status, turn = current_turn(call, row, "summary")
         queue = call("thread/queue/list", threadId=tid, limit=50)
         count = str(len(queue["data"])) + ("+" if queue.get("nextCursor") else "")
-        return status_of(row, turn), count, preview(turn)
+        return status, count, preview(turn)
 
 
 def enqueue(tid, body):

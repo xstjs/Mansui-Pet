@@ -127,7 +127,7 @@ class Bubble(QAbstractButton):
     def badge(self, p, status):
         p.save()
         p.translate(24, 20)
-        good = status == "已完成"
+        good = status in ("已完成", "已回复")
         bad = status in ("失败", "已中断", "异常")
         color = (
             "#00c056"
@@ -224,7 +224,7 @@ class TaskDock(QWidget):
         self.poll = QTimer(self)
         self.poll.timeout.connect(self.complete)
         self.auto = QTimer(self)
-        self.auto.setInterval(45000)
+        self.auto.setInterval(15000)
         self.auto.timeout.connect(self.refresh)
         self.icons = [
             IconButton(self, 0, "写消息", self.write),
@@ -391,6 +391,8 @@ class TaskDock(QWidget):
             self.tasks, snippets = future.result()
             if not self.tasks:
                 self.cards[0].bind(None, "暂无最近会话，点此刷新")
+            active = any(t.status == "进行中" for t in self.tasks[:2])
+            self.auto.setInterval(6000 if active else 15000)
             for card, task in zip(self.cards, self.tasks):
                 card.bind(task, snippets[task.id])
         if self.isVisible() and self.mode == "cards":

@@ -100,7 +100,7 @@ class TaskPanel(QDialog):
         bottom.addWidget(self.send)
         layout.addLayout(bottom)
         hint = label(
-            "本机记录可能滞后。「待确认」表示无法确认任务是否结束。\n消息入队后，如未开始处理，请打开原会话继续。"
+            "本机记录可能滞后。「未同步」时请打开原会话核对。\n消息入队后，如未开始处理，请打开原会话继续。"
         )
         hint.setStyleSheet("font-size: 12px;")
         layout.addWidget(hint)
