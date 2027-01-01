@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.DS_Store
+assets/
+private/
+*.png
+*.webp
+*.gif
+!docs/demo.gif
+*.mp4
+.env*
+dist/
+build/
+*.egg-info/
+.ruff_cache/
