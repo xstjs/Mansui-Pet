@@ -1,5 +1,6 @@
 import os
 import unittest
+import tempfile
 from unittest.mock import patch
 
 os.environ["QT_QPA_PLATFORM"] = "offscreen"
@@ -7,7 +8,7 @@ os.environ["QT_QPA_PLATFORM"] = "offscreen"
 from pathlib import Path
 
 from PIL import ImageChops
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
@@ -60,6 +61,69 @@ class PetTest(unittest.TestCase):
         self.assertEqual(self.pet.state, "right")
         QTest.mouseRelease(self.pet, left, pos=QPoint(90, 90))
         self.assertEqual(self.pet.state, "idle")
+
+    def test_left_drag_keeps_stride_until_a_real_reversal(self):
+        p = self.pet
+        p.set_sheet(load_companion())
+        p.set_scale(1.25)
+        button = Qt.MouseButton.LeftButton
+        QTest.mousePress(p, button, pos=QPoint(90, 90))
+        # Positions are relative to the moving window. 90 means no change in x.
+        for i, x in enumerate((66, 90, 88, 91, 87, 89, 90, 89)):
+            QTest.mouseMove(p, QPoint(x, 94))
+            self.assertEqual(p.frame, (2, i))
+            p.deadline = 0
+            p.tick()
+        self.assertEqual(p.frame, (2, 2))  # resume the built-in three-pose gait
+        for x in (91, 91, 91):
+            QTest.mouseMove(p, QPoint(x, 90))
+        self.assertEqual(p.state, "right")
+        QTest.mouseMove(p, QPoint(89, 90))
+        self.assertEqual(p.state, "right")
+        QTest.mouseMove(p, QPoint(80, 90))
+        self.assertEqual(p.state, "left")
+        QTest.mouseRelease(p, button, pos=QPoint(90, 90))
+        self.assertEqual(p.state, "idle")
+
+    def test_ink_mode_is_reversible_and_bundled_only(self):
+        p = self.pet
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        p.settings = QSettings(folder + "/settings.ini", QSettings.Format.IniFormat)
+        sheet = load_companion()
+        p.set_sheet(sheet)
+        p.set_ink_hair(False)
+        original = p.grab().toImage()
+        p.set_ink_hair(True)
+        styled = p.grab().toImage()
+        self.assertTrue(p.settings.value("inkHair", type=bool))
+        self.assertLess(styled.pixelColor(90, 40).red(), 24)
+        self.assertGreater(styled.pixelColor(107, 39).red(), 40)
+        for point in ((85, 72), (60, 50), (105, 79), (96, 158), (100, 179)):
+            self.assertEqual(styled.pixel(*point), original.pixel(*point))
+        p.set_ink_hair(False)
+        self.assertEqual(p.grab().toImage(), original)
+        p.set_ink_hair(True)
+        sheet.info.clear()
+        p.set_sheet(sheet)
+        self.assertEqual(p.grab().toImage(), original)
+        self.assertFalse(p.ink_frames)
+
+    def test_ink_mode_works_for_all_actions_and_looks(self):
+        p = self.pet
+        p.set_sheet(load_companion())
+        p.ink_hair = True
+        counts = [len(v) for v in TIMINGS.values()] + [8, 8]
+        for row, count in enumerate(counts):
+            for col in range(count):
+                p.display(row, col)
+                p.grab()
+                frame = p.ink_frames[row, col].toImage()
+                original = p.pixmap.copy(col * 192, row * 208, 192, 208).toImage()
+                self.assertEqual(frame.createAlphaMask(), original.createAlphaMask())
+                self.assertNotEqual(frame, original)
+                self.assertEqual(
+                    frame.copy(0, 165, 192, 43), original.copy(0, 165, 192, 43)
+                )
 
     def test_cycle(self):
         self.pet.follow = False

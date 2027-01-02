@@ -107,3 +107,57 @@ class ActivityTest(unittest.TestCase):
     def test_no_prompt_for_metadata(self):
         with patch.object(client, "last_prompt", side_effect=AssertionError):
             self.assertEqual(self.current("notLoaded")[0], "未同步")
+
+
+class CompletionTest(unittest.TestCase):
+    def test_history_short_turns_and_errors(self):
+        tracker = client.CompletionTracker()
+        tracker.started = 100
+
+        def check(stamp, status):
+            task = client.Session("id", "标题", "项目", stamp, status)
+            return tracker.observe([task])
+
+        self.assertFalse(check(10, "已完成"))
+        self.assertFalse(check(20, "已回复"))
+        self.assertTrue(check(101, "已完成"))
+        self.assertFalse(check(101, "已完成"))
+        self.assertFalse(check(102, "进行中"))
+        self.assertFalse(check(102, "失败"))
+        self.assertFalse(check(103, "已中断"))
+        self.assertFalse(check(104, "进行中"))
+        self.assertFalse(tracker.observe([]))
+        self.assertFalse(check(101, "已完成"))
+        self.assertTrue(check(104, "已完成"))
+        self.assertFalse(check(104, "已回复"))
+
+    def test_followup_can_precede_its_recency_without_replaying(self):
+        tracker = client.CompletionTracker()
+        active = client.Session("id", "标题", "项目", 500, "进行中")
+        done = client.Session("id", "标题", "项目", 500, "已完成", 450)
+        self.assertFalse(tracker.observe([active]))
+        self.assertEqual(tracker.observe([done]), [done])
+        self.assertFalse(tracker.observe([active]))
+        self.assertFalse(tracker.observe([done]))
+
+    def test_folded_queries_no_message_bodies(self):
+        from contextlib import nullcontext
+
+        rows = [
+            dict(id=str(uuid4()), name="样例", cwd="/demo", updatedAt=20)
+            for _ in range(3)
+        ]
+        with (
+            patch.object(client, "server", return_value=nullcontext(None)),
+            patch.object(client, "sessions", return_value=(rows, None)),
+            patch.object(
+                client, "current_turn", return_value=("进行中", {"startedAt": 10})
+            ) as read,
+            patch.object(client, "messages", side_effect=AssertionError),
+        ):
+            tasks, snippets = client.recent_activity(summaries=False)
+            self.assertFalse(snippets)
+            self.assertEqual(len(tasks), 3)
+            self.assertEqual(
+                [call.args[2] for call in read.call_args_list], ["notLoaded"] * 3
+            )

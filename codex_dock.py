@@ -195,6 +195,86 @@ class Bubble(QAbstractButton):
         )
 
 
+class CompletionNotice(QPushButton):
+    """Non-activating pet bubble, independent of the card/editor layout."""
+
+    def __init__(self, dock):
+        super().__init__(dock)
+        self.setWindowFlags(
+            Qt.WindowType.Tool
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+            | Qt.WindowType.NoDropShadowWindowHint
+        )
+        for attr in (
+            Qt.WidgetAttribute.WA_TranslucentBackground,
+            Qt.WidgetAttribute.WA_ShowWithoutActivating,
+            Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow,
+        ):
+            self.setAttribute(attr)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFont(font(13, True))
+        self.setStyleSheet("""
+            QPushButton { color: #fff; background: #21493e; border: 1px solid #709e89;
+                          border-radius: 19px; padding: 0 14px; }
+            QPushButton:hover { background: #28614f; }
+        """)
+        self.expiry = QTimer(self, singleShot=True, interval=8000)
+        self.expiry.timeout.connect(self.dismiss)
+        self.clicked.connect(self.open_result)
+        self.pet = dock.pet
+        self.ids = set()
+
+    def present(self, finished):
+        self.ids.update(task.id for task in finished)
+        if len(self.ids) == 1:
+            task = finished[0]
+            text = f"✓  任务{task.status}  ·  {task.title}"
+        else:
+            text = f"✓  {len(self.ids)} 个任务有了结果，点击查看"
+        metrics = self.fontMetrics()
+        label = metrics.elidedText(text, Qt.TextElideMode.ElideRight, 290)
+        self.setText(label.replace("&", "&&"))
+        self.setFixedSize(metrics.horizontalAdvance(label) + 36, 40)
+        self.reposition()
+        self.show()
+        self.expiry.start()
+        if self.pet.press_pos is None and self.pet.state == "idle":
+            self.pet.play("jump")
+
+    def reposition(self):
+        area = self.pet.screen().availableGeometry().adjusted(6, 6, -6, -6)
+        rect = self.pet.geometry()
+        x = rect.center().x() - self.width() // 2
+        y = rect.top() - self.height() - 4
+        if y < area.top():
+            x = (
+                rect.right()
+                if rect.center().x() < area.center().x()
+                else rect.left() - self.width()
+            )
+            y = rect.top() + 8
+        self.move(
+            max(area.left(), min(x, area.right() + 1 - self.width())),
+            max(area.top(), min(y, area.bottom() + 1 - self.height())),
+        )
+
+    def dismiss(self):
+        self.expiry.stop()
+        self.hide()
+        self.ids.clear()
+        self.setText("")
+
+    def open_result(self):
+        ids = tuple(self.ids)
+        self.dismiss()
+        if len(ids) != 1 or not QDesktopServices.openUrl(
+            QUrl("codex://threads/" + ids[0])
+        ):
+            self.pet.show_tasks()
+
+
 class TaskDock(QWidget):
     def __init__(self, pet, folded=False):
         super().__init__(
@@ -225,7 +305,11 @@ class TaskDock(QWidget):
         self.poll.timeout.connect(self.complete)
         self.auto = QTimer(self)
         self.auto.setInterval(15000)
-        self.auto.timeout.connect(self.refresh)
+        self.auto.timeout.connect(self.check_activity)
+        self.background = None
+        self.tracker = client.CompletionTracker()
+        self.notice = CompletionNotice(self)
+        self.notify = pet.settings.value("notifyCompletion", True, type=bool)
         self.icons = [
             IconButton(self, 0, "写消息", self.write),
             IconButton(self, 1, "刷新最近任务", self.refresh),
@@ -270,11 +354,21 @@ class TaskDock(QWidget):
     def present(self):
         self.layout_dock()
         self.show()
-        if self.mode == "cards":
-            self.refresh()
+        self.check_activity()
+
+    def set_notifications(self, enabled):
+        self.notify = enabled
+        self.pet.settings.setValue("notifyCompletion", enabled)
+        self.tracker = client.CompletionTracker()
+        self.notice.dismiss()
+        self.layout_dock()
+        if enabled:
+            self.check_activity()
 
     def hideEvent(self, event):
         self.auto.stop()
+        self.notice.dismiss()
+        self.tracker = client.CompletionTracker()
         self.write_when_ready = False
         super().hideEvent(event)
 
@@ -312,9 +406,12 @@ class TaskDock(QWidget):
         if self.mode == "edit":
             region |= QRegion(self.editor_box.geometry())
         self.setMask(region)
-        if self.mode == "cards" and not self.auto.isActive():
-            self.auto.start()
-        elif self.mode != "cards":
+        if self.notice.isVisible():
+            self.notice.reposition()
+        if self.mode == "cards" or self.notify:
+            if not self.auto.isActive():
+                self.auto.start()
+        else:
             self.auto.stop()
         self.update()
 
@@ -347,6 +444,26 @@ class TaskDock(QWidget):
             self.layout_dock()
             self.refresh()
 
+    def check_activity(self):
+        if not self.isVisible() or self.future or self.background:
+            return
+        if self.mode == "cards":
+            self.refresh()
+        elif self.notify:
+            # A background check must never open the dock or replace a draft.
+            self.background = self.worker.submit(
+                client.recent_activity, summaries=False
+            )
+            self.poll.start(65)
+
+    def observe(self, tasks):
+        active = any(t.status == "进行中" for t in tasks)
+        self.auto.setInterval(6000 if active else 15000)
+        if self.notify and self.isVisible():
+            finished = self.tracker.observe(tasks)
+            if finished:
+                self.notice.present(finished)
+
     def refresh(self):
         if self.mode == "edit":
             self.back()
@@ -355,14 +472,23 @@ class TaskDock(QWidget):
             self.toggle()
             return
         if not self.future and self.isVisible():
-            self.run(client.recent_activity)
+            self.run(client.recent_activity, monitor=self.notify)
 
-    def run(self, fn, *args):
-        self.future = self.worker.submit(fn, *args)
+    def run(self, fn, *args, **kwargs):
+        self.future = self.worker.submit(fn, *args, **kwargs)
         self.icons[1].setEnabled(False)
         self.poll.start(65)
 
     def complete(self):
+        if self.background:
+            if not self.background.done():
+                return
+            background, self.background = self.background, None
+            if not background.exception() and self.notify and self.isVisible():
+                self.observe(background.result()[0])
+        if not self.future:
+            self.poll.stop()
+            return
         if not self.future.done():
             return
         self.poll.stop()
@@ -391,8 +517,7 @@ class TaskDock(QWidget):
             self.tasks, snippets = future.result()
             if not self.tasks:
                 self.cards[0].bind(None, "暂无最近会话，点此刷新")
-            active = any(t.status == "进行中" for t in self.tasks[:2])
-            self.auto.setInterval(6000 if active else 15000)
+            self.observe(self.tasks)
             for card, task in zip(self.cards, self.tasks):
                 card.bind(task, snippets[task.id])
         if self.isVisible() and self.mode == "cards":

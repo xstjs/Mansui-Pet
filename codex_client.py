@@ -10,6 +10,7 @@ from pathlib import Path
 import shutil
 import subprocess
 from threading import Lock, Timer
+from time import time
 from uuid import UUID, uuid4
 
 
@@ -84,6 +85,42 @@ class Session:
     project: str
     updated: int
     status: str
+    turn_start: int = 0
+
+
+class CompletionTracker:
+    """Only retain turn times and states. Never replay history on startup."""
+
+    def __init__(self):
+        self.started = int(time())
+        self.previous = {}
+
+    def observe(self, tasks):
+        finished = []
+        for task in tasks:
+            if task.status in ("未同步", "待确认", "未查询", "暂无记录"):
+                continue
+            start = task.turn_start or task.updated
+            old_start, old_status = self.previous.get(task.id, (0, None))
+            was_active = old_status in ("进行中", "待回复", "待批准")
+            success = ("已完成", "已回复")
+            # A follow-up may give an active desktop turn a later recency
+            # than its actual start. The final record restores the earlier time.
+            if was_active and old_start == task.updated and start < old_start:
+                start = old_start
+            if start < old_start or (start == old_start and old_status in success):
+                continue
+            if task.status in success:
+                # Also catch a whole short turn between two polls.
+                new_turn = start > max(self.started, old_start)
+                if was_active or new_turn:
+                    finished.append(task)
+            self.previous[task.id] = (start, task.status)
+        # Limit memory without losing a running task on a transient empty page.
+        if len(self.previous) > 128:
+            current = {t.id for t in tasks}
+            self.previous = {k: v for k, v in self.previous.items() if k in current}
+        return finished
 
 
 def status_of(thread, turn):
@@ -232,7 +269,7 @@ def current_turn(call, row, view):
     return status, turn
 
 
-def session(row, status):
+def session(row, status, turn_start=0):
     title = row.get("name") or row.get("preview") or "未命名会话"
     return Session(
         str(UUID(row["id"])),
@@ -240,25 +277,33 @@ def session(row, status):
         Path(row["cwd"]).name,
         row.get("recencyAt") or row["updatedAt"],
         status,
+        turn_start,
     )
 
 
-def recent_activity():
-    """Read only two turn summaries. Keep more titles for the recipient picker."""
+def recent_activity(*, summaries=True, monitor=True):
+    """Only visible cards need message bodies. Other checks use metadata."""
+
     with server() as call:
         rows, _ = sessions(call)
         tasks, snippets = [], {}
         for row in rows:
             status = "未查询"
-            if len(tasks) < 2:
-                status, turn = current_turn(call, row, "summary")
+            show = summaries and len(tasks) < 2
+            start = 0
+            if show or monitor:
+                status, turn = current_turn(
+                    call, row, "summary" if show else "notLoaded"
+                )
+                start = turn.get("startedAt") or 0
+            if show:
                 question, answer = messages(turn)
                 prompt = turn.get("localPrompt") or question
                 text = answer or (f"你问 · {prompt}" if prompt else "")
                 if status != "已完成":
                     text = f"{status} · {text}" if text else status
                 snippets[row["id"]] = " ".join((text or status)[:500].split())
-            tasks.append(session(row, status))
+            tasks.append(session(row, status, start))
         return tasks, snippets
 
 
